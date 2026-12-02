@@ -392,7 +392,10 @@ var (
 func shade(c rgba, k float32) rgba { return rgba{c[0] * k, c[1] * k, c[2] * k, c[3]} }
 
 func (g *game) drawCat() {
-	c := g.cat
+	g.drawCatActor(g.cat, 1)
+}
+
+func (g *game) drawCatActor(c *cat, opacity float32) {
 	if !c.present() {
 		return
 	}
@@ -588,8 +591,8 @@ func (g *game) drawCat() {
 			lx, ly := v.x*vox*sx, v.y*vox*sy-14
 			rx, ry := lx*cs-ly*sn, lx*sn+ly*cs+14
 			X, Y := c.x+c.face*rx, c.y-ry
-			b.square(X-0.4, Y-0.4, vox, shade(v.c, 0.6))
-			b.square(X-1, Y-1, vox-0.3, v.c)
+			b.square(X-0.4, Y-0.4, vox, shade(v.c, 0.6).mul(opacity))
+			b.square(X-1, Y-1, vox-0.3, v.c.mul(opacity))
 		}
 	}
 }

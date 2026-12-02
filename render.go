@@ -228,6 +228,7 @@ func (g *game) Draw(s *ebiten.Image) {
 	g.drawLedges()
 	g.drawSnowmen()
 	g.drawCat()
+	g.drawRocketSmoke()
 	g.drawWorm()
 	g.drawFlakes(1)
 	for _, p := range g.bits {
@@ -237,6 +238,7 @@ func (g *game) Draw(s *ebiten.Image) {
 	}
 	g.drawFlakes(2) // ближний план — поверх всего
 	g.drawFrost()
+	g.drawBlasts()
 	b.flush()
 
 	// искры салюта — со сложением цветов
@@ -252,6 +254,8 @@ func (g *game) Draw(s *ebiten.Image) {
 	g.drawMissileFlames()
 	b.flush()
 	g.drawWormText(s)
+	b.op.Blend = ebiten.BlendSourceOver
+	g.drawCharacterSpeech()
 }
 
 func (g *game) drawFlakes(layer uint8) {

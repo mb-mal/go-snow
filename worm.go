@@ -1,15 +1,15 @@
 package main
 
-// Пасхалка: воксельный червяк.
-// Если снеговик простоял 15 секунд, рядом на парашюте спускается червяк.
-// Щелчок по нему (или пункт «Червяк» в меню) — игровой режим:
+// Пасхалка: чиби-Klavdia с базукой.
+// Если снеговик простоял 15 секунд, рядом на парашюте спускается Klavdia.
+// Щелчок по нему (или пункт «Klavdia с базукой» в меню) — игровой режим:
 //
 //	← →        ходить (в воздухе — чуть подруливать; на тросе — раскачиваться)
 //	↑ ↓        прицел (на тросе — укоротить / удлинить трос)
-//	Enter      прыжок вперёд
+//	Enter      прыжок вперёд / спрыгнуть с парашюта
 //	Backspace  сальто назад, выше обычного прыжка
 //	1 / 2 / 3  дробовик / базука / кошка с тросом
-//	пробел     дробовик — выстрел; базука — держать для силы (до 3 с), отпустить;
+//	пробел     дробовик — выстрел; базука — держать для силы (до 1,5 с), отпустить;
 //	           кошка — бросить, на тросе — отцепиться
 //	Esc        выйти
 //
@@ -27,7 +27,7 @@ import (
 
 const (
 	wormWait  = 15 // сколько секунд должен простоять снеговик
-	wormLeave = 30 // через сколько секунд без снеговиков червяк улетает
+	wormLeave = 30 // через сколько секунд без снеговиков Klavdia улетает
 	vox       = 2  // размер вокселя, px
 
 	wShotgun = 1
@@ -41,9 +41,8 @@ const (
 	flipVY      = -7.5
 	airControl  = 0.06
 	maxAirVX    = 3.5
-	stepUp      = 6 // на сколько px можно шагнуть вверх
-	handH       = 11
-	maxCharge   = 3.0 // базука: секунды зарядки
+	stepUp      = 6   // на сколько px можно шагнуть вверх
+	maxCharge   = 1.5 // базука: секунды зарядки
 	missileV    = 20  // базука: макс. скорость ракеты, px/тик
 	missileGrav = 0.25
 	blastR      = 24
@@ -60,51 +59,45 @@ const (
 )
 
 type worm struct {
-	x, y, vx, vy float32 // y — ноги; на тросе x,y — рука
-	face, aim    float32 // aim — от горизонта, рад, + вверх
-	charge       float32
-	charging     bool
-	ground       bool
-	chute        bool
-	walkPh       float32
-	walking      bool
-	walkDir      float32
-	rot, spin    float32 // поворот спрайта: сальто и трос
-	cool         float32
-	weapon       int
-	rope         bool
-	ax, ay       float32 // точка зацепа
-	ropeL        float32
-	hk           *hook
-	idle         float32
-	unfocused    float32
+	avatar                               *characterModel
+	classic                              bool    // original voxel worm instead of Klavdia
+	x, y, vx, vy                         float32 // y — ноги; на тросе x,y — рука
+	face, aim                            float32 // aim — от горизонта, рад, + вверх
+	charge                               float32
+	charging                             bool
+	ground                               bool
+	chute                                bool
+	walkPh                               float32
+	walking                              bool
+	walkDir                              float32
+	rot, spin                            float32 // поворот спрайта: сальто и трос
+	cool                                 float32
+	weapon                               int
+	rope                                 bool
+	ax, ay                               float32 // точка зацепа
+	ropeL                                float32
+	hk                                   *hook
+	idle                                 float32
+	unfocused                            float32
+	focusTarget                          uintptr
+	landing, runGrace                    int
+	speechClock, nextSpeech, speechUntil float32
+	speech                               string
+	lastSpeech                           int
+	idleControlTicks, adultTicks         int
+	adultProgress                        float32
 }
 
 type hook struct{ x, y, vx, vy, dist float32 }
 type missile struct{ x, y, vx, vy float32 }
 
-// Воксельный спрайт сверху вниз: # — тело, o — глаз.
-var wormVox = []string{
-	"..##..",
-	".####.",
-	".#oo#.",
-	".####.",
-	"..##..",
-	"..##..",
-	"..###.",
-	".####.",
-	"######",
-}
-
 var (
-	cWorm     = rgba{1, 0.6, 0.7, 1}
-	cWormDark = rgba{0.65, 0.32, 0.42, 1}
-	cBazooka  = rgba{0.3, 0.38, 0.2, 1}
-	cSteel    = rgba{0.35, 0.37, 0.4, 1}
-	cStock    = rgba{0.45, 0.28, 0.12, 1}
-	cChute    = rgba{0.9, 0.25, 0.25, 1}
-	cRope     = rgba{0.85, 0.8, 0.65, 1}
-	cPanel    = rgba{0, 0, 0, 0.55}
+	cBazooka = rgba{0.3, 0.38, 0.2, 1}
+	cSteel   = rgba{0.35, 0.37, 0.4, 1}
+	cStock   = rgba{0.45, 0.28, 0.12, 1}
+	cChute   = rgba{0.9, 0.25, 0.25, 1}
+	cRope    = rgba{0.85, 0.8, 0.65, 1}
+	cPanel   = rgba{0, 0, 0, 0.55}
 )
 
 // ---------- мир для червяка ----------
@@ -165,26 +158,40 @@ func (g *game) spawnWorm(nearX float32) {
 		side = -1
 	}
 	d := 80 + rand.Float32()*80
-	x := min(max(nearX+side*d, 20), g.w-20)
+	avatar := g.selectedAvatar
+	if avatar == nil { // ещё не выбирали в этой сессии — берём из settings.json
+		avatar = avatarByName(cfg.Load().Avatar)
+	}
+	if avatar == nil {
+		avatar = &klavdiaModel
+	}
+	margin := min(g.w/2, max(20, avatar.margin))
+	x := min(max(nearX+side*d, margin), g.w-margin)
 	if absf(x-nearX) < 60 { // у края экрана — на другую сторону
-		x = min(max(nearX-side*d, 20), g.w-20)
+		x = min(max(nearX-side*d, margin), g.w-margin)
 	}
 	face := float32(1)
 	if nearX < x {
 		face = -1 // смотрит на снеговика
 	}
-	g.wm = &worm{x: x, y: -30, face: face, aim: 0.5, chute: true, weapon: wBazooka}
+	g.wm = &worm{x: x, y: -30, face: face, aim: 0.5, chute: true, weapon: wBazooka, classic: avatar == &classicModel, avatar: avatar}
 }
 
 func (g *game) setPlaying(on bool) {
-	if g.playing == on {
+	if g.playing == on && !on {
 		return
 	}
 	g.playing = on
-	ebiten.SetWindowMousePassthrough(!on)
+	// The game uses keyboard controls. Mouse clicks must always reach the tray
+	// and other applications, even while the overlay owns keyboard focus.
+	ebiten.SetWindowMousePassthrough(true)
 	focusOverlay(on)
 	if wm := g.wm; wm != nil {
 		wm.charging, wm.charge, wm.unfocused = false, 0, 0
+		wm.focusTarget = foreground()
+		if on {
+			wm.idleControlTicks = 0
+		}
 	}
 }
 
@@ -192,7 +199,7 @@ func (g *game) hand(wm *worm) (float32, float32) {
 	if wm.rope {
 		return wm.x, wm.y
 	}
-	return wm.x + wm.face*2, wm.y - handH
+	return wm.x + wm.face*wm.handOffset(), wm.y - wm.handHeight()
 }
 
 func (g *game) aimDir(wm *worm, a float32) (float32, float32) {
@@ -200,9 +207,19 @@ func (g *game) aimDir(wm *worm, a float32) (float32, float32) {
 }
 
 func (g *game) updateWorm() {
-	if wormReq.Swap(false) {
+	if request := characterReq.Swap(nil); request != nil {
+		g.selectedAvatar = request
 		if g.wm == nil {
 			g.spawnWorm(g.cx)
+		} else if g.wm.model() != request {
+			// Convert rope coordinates before changing the body dimensions.
+			g.releaseRope(g.wm)
+			g.wm.classic, g.wm.avatar = request == &classicModel, request
+			g.wm.speech, g.wm.nextSpeech, g.wm.lastSpeech = "", 0, -1
+			g.wm.walkPh, g.wm.runGrace, g.wm.landing = 0, 0, 0
+			g.wm.idleControlTicks, g.wm.adultTicks, g.wm.adultProgress = 0, 0, 0
+			g.wm.hk = nil
+			g.wm.charging, g.wm.charge = false, 0
 		}
 		g.setPlaying(true)
 	}
@@ -217,7 +234,7 @@ func (g *game) updateWorm() {
 	}
 	wm := g.wm
 
-	if len(g.snowmen) == 0 && !g.playing { // снеговиков нет — улетает
+	if wm.model().adultDraw == nil && len(g.snowmen) == 0 && !g.playing {
 		if wm.idle += 1.0 / tps; wm.idle > wormLeave {
 			g.wm = nil
 			return
@@ -226,30 +243,50 @@ func (g *game) updateWorm() {
 		wm.idle = 0
 	}
 
-	down := mouseDown() // щелчок по червяку — начать игру
-	if down && !g.prevDown && !g.playing && !wm.chute &&
-		absf(g.cx-wm.x) < 14 && g.cy > wm.y-22 && g.cy < wm.y+4 {
+	down := mouseDown() // щелчок по Klavdia — начать игру
+	if down && !g.prevDown && (!g.playing || !ebiten.IsFocused() || wm.adultProgress > 0) &&
+		absf(g.cx-wm.x) < wm.visualHeight()*.38+7 && g.cy > wm.y-wm.visualHeight() && g.cy < wm.y+4 {
 		g.setPlaying(true)
 	}
 	g.prevDown = down
 
+	startX := wm.x
 	wm.walking = false
+	wm.landing = max(0, wm.landing-1)
+	wm.runGrace = max(0, wm.runGrace-1)
 	wm.cool = max(0, wm.cool-1.0/tps)
+	wm.idleControlTicks++
 	if g.playing {
-		if !ebiten.IsFocused() { // фокус ушёл — вернуть рабочий стол
-			if wm.unfocused += 1.0 / tps; wm.unfocused > 2 {
-				g.setPlaying(false)
-			}
-		} else {
+		if ebiten.IsFocused() {
 			wm.unfocused = 0
+			wm.focusTarget = 0
+			g.wormInput(wm)
+		} else {
+			wm.charging, wm.charge = false, 0
+			wm.unfocused += 1.0 / tps
+			// Retry a delayed initial activation only while the same window owns focus.
+			if wm.focusTarget != 0 && foreground() == wm.focusTarget && wm.unfocused < 1.5 && g.tick%9 == 0 {
+				focusOverlay(true)
+			}
 		}
-		g.wormInput(wm)
 	}
 	g.wormPhysics(wm)
 	g.updateHook(wm)
-	if wm.walking {
-		wm.walkPh += 0.5
+	distance := wm.x - startX
+	if !wm.classic && !wm.rope && wm.spin == 0 && absf(distance) > .08 {
+		wm.face = 1
+		if distance < 0 {
+			wm.face = -1
+		}
 	}
+	if wm.walking && wm.classic {
+		wm.walkPh += .5
+	}
+	if wm.isRunning() && absf(distance) > .01 {
+		wm.walkPh = float32(math.Mod(float64(wm.walkPh)+float64(absf(distance))/float64(wm.model().stride)*2*math.Pi, 2*math.Pi))
+	}
+	g.updateCharacterSpeech(wm)
+	wm.updateIdleForm()
 	g.updateMissiles()
 
 	if c := g.cat; c.present() && absf(c.x-wm.x) < 18 && absf(c.y-wm.y) < 20 && (wm.walking || !wm.ground) {
@@ -263,6 +300,12 @@ func (g *game) wormInput(wm *worm) {
 	if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
 		g.setPlaying(false)
 		return
+	}
+	for _, key := range [...]ebiten.Key{ebiten.KeyArrowLeft, ebiten.KeyArrowRight, ebiten.KeyArrowUp, ebiten.KeyArrowDown, ebiten.KeyEnter, ebiten.KeyBackspace, ebiten.KeySpace, ebiten.KeyDigit1, ebiten.KeyDigit2, ebiten.KeyDigit3} {
+		if ebiten.IsKeyPressed(key) {
+			wm.idleControlTicks = 0
+			break
+		}
 	}
 	for k, w := range map[ebiten.Key]int{ebiten.KeyDigit1: wShotgun, ebiten.KeyDigit2: wBazooka, ebiten.KeyDigit3: wRope} {
 		if inpututil.IsKeyJustPressed(k) && wm.weapon != w {
@@ -309,17 +352,30 @@ func (g *game) wormInput(wm *worm) {
 	if dir != 0 {
 		wm.face = dir
 	}
-	if wm.ground && !wm.chute {
+	if wm.chute {
+		wm.vx += (dir*3.4 - wm.vx) * .22
+		if inpututil.IsKeyJustPressed(ebiten.KeyEnter) {
+			wm.chute, wm.vy, wm.runGrace = false, 2.8, 0
+			wm.vx += wm.face * 1.6
+		}
+	} else if wm.ground {
 		if dir != 0 && !wm.charging {
-			wm.x = min(max(wm.x+dir*walkV, 6), g.w-6)
-			wm.walking, wm.walkDir = true, dir
+			previousX := wm.x
+			margin := min(g.w/2, wm.horizontalMargin())
+			wm.x = min(max(wm.x+dir*wm.moveSpeed(), margin), g.w-margin)
+			wm.walking, wm.walkDir = wm.x != previousX, dir
+			if wm.walking {
+				wm.runGrace = 4
+			}
 		}
 		if inpututil.IsKeyJustPressed(ebiten.KeyEnter) {
 			wm.vx, wm.vy, wm.ground = wm.face*jumpVX, jumpVY, false
+			wm.walking, wm.runGrace = false, 0
 			play(sndSweep, 0.25)
 		}
 		if inpututil.IsKeyJustPressed(ebiten.KeyBackspace) {
 			wm.vx, wm.vy, wm.ground = wm.face*flipVX, flipVY, false
+			wm.walking, wm.runGrace = false, 0
 			// полный оборот назад за время полёта
 			wm.spin = -wm.face * 2 * math.Pi / (2 * -flipVY / gravity)
 			play(sndSweep, 0.3)
@@ -348,7 +404,8 @@ func (g *game) wormInput(wm *worm) {
 			dx, dy := g.aimDir(wm, wm.aim)
 			sp := 4 + (missileV-4)*wm.charge/maxCharge
 			hx, hy := g.hand(wm)
-			g.missiles = append(g.missiles, missile{hx + dx*12, hy + dy*12, dx*sp + wm.vx, dy*sp + wm.vy})
+			g.missiles = append(g.missiles, missile{hx + dx*wm.muzzleLength(), hy + dy*wm.muzzleLength(), dx*sp + wm.vx, dy*sp + wm.vy})
+			wm.say(wm.model().fireLine)
 			wm.charging, wm.charge = false, 0
 			play(sndSweep, 0.5)
 		}
@@ -370,26 +427,28 @@ func (g *game) wormPhysics(wm *worm) {
 		g.ropePhysics(wm)
 		return
 	case wm.ground:
-		if s, ok := g.surfaceBelow(wm.x, wm.y-stepUp); ok && s <= wm.y+1 {
+		if s, ok := g.surfaceBelow(wm.x, wm.y-stepUp); ok && s <= wm.y+2.5 {
 			wm.y, wm.vx, wm.vy = s, 0, 0
 			return
 		}
 		wm.ground = false // сошёл с края
 		if wm.walking {
-			wm.vx = wm.walkDir * walkV
+			wm.vx = wm.walkDir * wm.moveSpeed()
 		}
 	}
 	py := wm.y
 	if wm.chute {
-		wm.vx, wm.vy = 0, 3
+		wm.vx *= .96
+		wm.vy += (2.65 - wm.vy) * .18
 	} else {
 		wm.vy = min(wm.vy+gravity, 14)
 		wm.vx *= 0.995
 	}
 	wm.x += wm.vx
 	wm.y += wm.vy
-	if wm.x < 6 || wm.x > g.w-6 {
-		wm.x, wm.vx = min(max(wm.x, 6), g.w-6), 0
+	margin := min(g.w/2, wm.horizontalMargin())
+	if wm.x < margin || wm.x > g.w-margin {
+		wm.x, wm.vx = min(max(wm.x, margin), g.w-margin), 0
 	}
 	if wm.spin != 0 {
 		wm.rot += wm.spin
@@ -400,11 +459,12 @@ func (g *game) wormPhysics(wm *worm) {
 		if s, ok := g.surfaceBelow(wm.x, py-stepUp); ok && wm.y >= s {
 			wm.y, wm.vx, wm.vy = s, 0, 0
 			wm.ground, wm.chute = true, false
+			wm.landing = 5
 			wm.rot, wm.spin = 0, 0
 		}
 	}
 	if wm.y > g.h+40 { // выпал за экран — обратно на землю
-		wm.y, wm.vx, wm.vy = g.h, 0, 0
+		wm.y, wm.vx, wm.vy, wm.ground, wm.chute = g.h, 0, 0, true, false
 	}
 }
 
@@ -436,8 +496,8 @@ func (g *game) ropePhysics(wm *worm) {
 		wm.rot = float32(math.Atan2(float64(ux), float64(-uy)))
 	}
 	if wm.vy > 0 { // ноги коснулись поверхности — встал
-		fy := wm.y - uy*handH
-		if s, ok := g.surfaceBelow(wm.x-ux*handH, py-uy*handH-stepUp); ok && fy >= s {
+		fy := wm.y - uy*wm.handHeight()
+		if s, ok := g.surfaceBelow(wm.x-ux*wm.handHeight(), py-uy*wm.handHeight()-stepUp); ok && fy >= s {
 			g.releaseRope(wm)
 			wm.y, wm.vx, wm.vy, wm.ground, wm.rot = s, 0, 0, true, 0
 		}
@@ -454,7 +514,7 @@ func (g *game) releaseRope(wm *worm) {
 	} else {
 		ux, uy = 0, -1
 	}
-	wm.x, wm.y = wm.x-ux*handH, wm.y-uy*handH // из руки — в ноги
+	wm.x, wm.y = wm.x-ux*wm.handHeight(), wm.y-uy*wm.handHeight() // из руки — в ноги
 	wm.rope, wm.spin = false, 0
 }
 
@@ -504,7 +564,7 @@ func (g *game) fireShotgun(wm *worm) {
 	hit := false
 	for k := 0; k < pellets; k++ {
 		dx, dy := g.aimDir(wm, wm.aim+rnd(spread))
-		hit = g.pellet(hx+dx*14, hy+dy*14, dx, dy) || hit
+		hit = g.pellet(hx+dx*14*wm.weaponScale(), hy+dy*14*wm.weaponScale(), dx, dy) || hit
 	}
 	dx, dy := g.aimDir(wm, wm.aim)
 	for k := 0; k < 12; k++ { // вспышка
@@ -606,8 +666,9 @@ func (g *game) updateMissiles() {
 		m.vx += g.wind * 0.02 // ветер сносит ракету
 		m.x += m.vx
 		m.y += m.vy
-		g.spawn(bit{x: px, y: py, vx: rnd(0.3), vy: rnd(0.3), s: 1.5, life: 0.45, kind: kSpark,
-			c: rgba{0.45, 0.45, 0.45, 0.6}}) // дымный след
+		if v := hypot(m.vx, m.vy); v > 0.01 {
+			g.addRocketSmoke(px-m.vx/v*23, py-m.vy/v*23)
+		}
 		if g.catHit(m.x, m.y, 14) {
 			g.disturbCat(px) // кот уворачивается
 		}
@@ -665,6 +726,7 @@ func (g *game) missileHit(px, py, x, y float32) bool {
 // Взрыв: воронка в снегу, сломанные сосульки и снеговики, ударная волна, огонь.
 // true — задет снеговик.
 func (g *game) explodeAt(x, y float32) bool {
+	g.addBlast(x, y)
 	const R = blastR
 	for _, w := range g.order {
 		if x+R < w.l || x-R > w.l+w.w {
@@ -735,11 +797,11 @@ func (g *game) explodeAt(x, y float32) bool {
 			wave(b.x, b.y, &b.vx, &b.vy)
 		}
 	}
-	for k := 0; k < 45; k++ {
+	for k := 0; k < 90; k++ {
 		a := rand.Float64() * 2 * math.Pi
-		sp := 1 + rand.Float64()*4
+		sp := 2 + rand.Float64()*7
 		g.spawn(bit{x: x, y: y, vx: float32(math.Cos(a) * sp), vy: float32(math.Sin(a) * sp),
-			s: 2, life: 0.5 + rand.Float32()*0.4, kind: kSpark, c: rgba{1, 0.55 + rand.Float32()*0.4, 0.15, 1}})
+			s: 2.8, life: 0.5 + rand.Float32()*0.5, kind: kSpark, c: rgba{1, 0.55 + rand.Float32()*0.4, 0.15, 1}})
 	}
 	play(sndBoom, 0.6)
 	play(sndCrunch, 0.6)
@@ -755,19 +817,10 @@ func (b *batch) rsquare(cx, cy, size, rot float32, c rgba) {
 	b.quad(cx-cs+sn, cy-sn-cs, cx+cs+sn, cy+sn-cs, cx+cs-sn, cy+sn+cs, cx-cs-sn, cy-sn+cs, c)
 }
 
-func (g *game) drawParachute(x, y float32) {
-	b := &g.b
-	b.arc(x, y-30, 11, math.Pi, 2*math.Pi, cChute)
-	b.line(x-11, y-30, x-3, y-12, 0.6, cRope)
-	b.line(x+11, y-30, x+3, y-12, 0.6, cRope)
-}
-
 func (g *game) drawWorm() {
 	b := &g.b
 	for _, m := range g.missiles {
-		if v := hypot(m.vx, m.vy); v > 0 {
-			b.line(m.x-m.vx/v*6, m.y-m.vy/v*6, m.x, m.y, 2.5, cCoal)
-		}
+		g.drawRocket(m)
 	}
 	wm := g.wm
 	if wm == nil {
@@ -787,41 +840,34 @@ func (g *game) drawWorm() {
 	fx, fy := wm.x, wm.y
 	rot := wm.rot
 	if wm.rope {
-		ux, uy := float32(math.Sin(float64(rot))), -float32(math.Cos(float64(rot)))
-		fx, fy = wm.x-ux*handH, wm.y-uy*handH
+		cs, sn := float32(math.Cos(float64(rot))), float32(math.Sin(float64(rot)))
+		// Keep the drawn grip on the rope anchor as the taller body swings.
+		grip := wm.height()/2 - wm.handHeight()
+		fx = wm.x - wm.handOffset()*wm.face*cs + grip*sn
+		fy = wm.y + wm.height()/2 - wm.handOffset()*wm.face*sn - grip*cs
 	}
 	bob := float32(0)
-	if wm.walking {
+	if wm.walking && wm.classic {
 		bob = -float32(math.Abs(math.Sin(float64(wm.walkPh)))) * 1.5
 	}
 	if wm.chute {
-		g.drawParachute(fx, fy-6)
+		g.drawParachute(fx, fy, wm.height(), wm.vx)
 	}
-	// точка в системе червяка (вправо по взгляду, вверх) → экран
+	// точка в системе персонажа (вправо по взгляду, вверх) → экран
 	cs, sn := float32(math.Cos(float64(rot))), float32(math.Sin(float64(rot)))
-	pivotY := fy - 9
+	pivotY := fy - wm.height()/2
 	to := func(lx, ly float32) (float32, float32) {
 		x, y := lx*wm.face, fy-ly+bob-pivotY
 		return fx + x*cs - y*sn, pivotY + x*sn + y*cs
 	}
-	rows := len(wormVox)
-	for r, line := range wormVox {
-		for c, ch := range line {
-			if ch == '.' {
-				continue
-			}
-			x, y := to((float32(c)-2.5)*vox, float32(rows-r)*vox-vox/2)
-			b.rsquare(x+0.6, y+0.6, vox, rot, cWormDark) // тень вокселя
-			clr := cWorm
-			if ch == 'o' {
-				clr = cWhite
-			}
-			b.rsquare(x, y, vox-0.4, rot, clr)
-		}
+	if wm.adultProgress < 1 {
+		wm.model().draw(g, wm, to)
 	}
-	for _, c := range []float32{2, 3} { // зрачки смотрят вперёд
-		x, y := to((c-2.5)*vox+0.6, float32(rows-2)*vox-vox/2)
-		b.rsquare(x, y, 1, rot, cCoal)
+	if wm.adultProgress > 0 {
+		wm.model().adultDraw(g, wm, fx, fy)
+		if wm.idleControlTicks >= adultWaitTicks {
+			return
+		}
 	}
 
 	// оружие
@@ -829,34 +875,22 @@ func (g *game) drawWorm() {
 	if !wm.rope {
 		hy += bob
 	}
-	switch wm.weapon {
-	case wBazooka:
-		b.line(hx-dx*5, hy-dy*5, hx+dx*11, hy+dy*11, 3.2, cBazooka)
-	case wShotgun:
-		b.line(hx-dx*4, hy-dy*4, hx+dx*1, hy+dy*1, 3, cStock)
-		b.line(hx+dx*1, hy+dy*1, hx+dx*12, hy+dy*12, 1.8, cSteel)
-	case wRope:
-		if !wm.rope && wm.hk == nil {
-			b.line(hx, hy, hx+dx*6, hy+dy*6, 1, cRope)
-			b.rsquare(hx+dx*7, hy+dy*7, 3, 0.8, cSteel)
-		}
-	}
-	if g.playing && !wm.rope {
-		ax, ay := hx+dx*34, hy+dy*34 // прицел
-		b.line(ax-3, ay, ax+3, ay, 1, cChute)
-		b.line(ax, ay-3, ax, ay+3, 1, cChute)
+	g.drawCharacterWeapon(wm, hx, hy, dx, dy)
+	if g.playing && ebiten.IsFocused() && !wm.rope {
+		d := 62 * wm.weaponScale()
+		d = min(d, aimScreenDistance(hx, hy, dx, dy, g.w, g.h))
+		ax, ay := hx+dx*d, hy+dy*d // прицел
+		g.drawReticle(ax, ay)
 	}
 	if wm.charging {
-		k := wm.charge / maxCharge
-		b.quad(fx-11, fy-30, fx+11, fy-30, fx+11, fy-27, fx-11, fy-27, rgba{0.1, 0.1, 0.1, 0.6})
-		b.quad(fx-11, fy-30, fx-11+22*k, fy-30, fx-11+22*k, fy-27, fx-11, fy-27, rgba{k, 1 - k*0.7, 0.1, 1})
+		g.drawCharge(fx, fy, wm.charge/maxCharge)
 	}
 }
 
 func (g *game) drawMissileFlames() {
 	for _, m := range g.missiles {
 		if v := hypot(m.vx, m.vy); v > 0 {
-			g.b.sprite(m.x-m.vx/v*7, m.y-m.vy/v*7, 6, 0, cellDot, rgba{1, 0.6, 0.2, 1})
+			g.b.sprite(m.x-m.vx/v*22, m.y-m.vy/v*22, 18, 0, cellDot, rgba{1, 0.55, 0.12, 0.9})
 		}
 	}
 }
@@ -866,14 +900,19 @@ func (g *game) drawWormText(s *ebiten.Image) {
 	if !g.playing || g.wm == nil {
 		return
 	}
-	lines := []string{"Worm Mode:  <- -> walk   UP/DOWN aim   ENTER jump   BACKSPACE backflip   1 shotgun   2 bazooka   3 rope   ESC exit"}
+	name := g.wm.model().name
+	lines := []string{name + " Mode:  <- -> walk   UP/DOWN aim   ENTER jump   BACKSPACE backflip   1 shotgun   2 bazooka   3 rope   ESC exit"}
 	switch {
+	case !ebiten.IsFocused() && g.wm.unfocused > .25:
+		lines = append(lines, "Controls suspended: select the character in the tray or click the character")
+	case g.wm.chute:
+		lines = append(lines, "Parachute: LEFT / RIGHT steer   ENTER drop")
 	case g.wm.rope:
 		lines = append(lines, "Rope:  UP/DOWN shorter/longer   <- -> swing   SPACE let go")
 	case g.wm.weapon == wShotgun:
 		lines = append(lines, "Shotgun:  SPACE fire")
 	case g.wm.weapon == wBazooka:
-		lines = append(lines, "Bazooka:  hold SPACE to charge (up to 3 s), release to fire")
+		lines = append(lines, "Bazooka:  hold SPACE to charge (up to 1.5 s), release to fire")
 	case g.wm.weapon == wRope:
 		lines = append(lines, "Rope:  SPACE throw the hook at a window edge")
 	}

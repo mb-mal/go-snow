@@ -8,7 +8,6 @@ import (
 	"os"
 	"runtime"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"fyne.io/systray"
@@ -82,7 +81,7 @@ var (
 		var pid uint32
 		pGetPID.Call(h, uintptr(unsafe.Pointer(&pid)))
 		if pid == myPID {
-			if myHWND == 0 {
+			if myHWND == 0 && className(h) == "GLFW30" {
 				myHWND = h
 			}
 			return 1
@@ -253,7 +252,6 @@ func showOverlay(on bool) {
 func focusOverlay(on bool) {
 	h := myHWND
 	winDo(func() {
-		time.Sleep(50 * time.Millisecond) // пусть Ebitengine сначала переключит сквозные клики
 		const noActivate = 0x08000000
 		idx := -20 // GWL_EXSTYLE
 		st, _, _ := pGetLongPtr.Call(h, uintptr(idx))

@@ -25,6 +25,7 @@ type ledge struct { // верхняя кромка окна (или низ эк�
 
 type flake struct {
 	x, y, vx, vy, vt, dx, s, ph, rot, vr float32
+	psw, so, jit                         float32 // своя скорость качания, сдвиг фазы, дрожь воздуха
 	layer, kind                          uint8
 	off                                  bool
 }
@@ -273,7 +274,9 @@ func (g *game) activeFlakes(s *Settings) int {
 	case modeLight:
 		n = 250
 	case modeBlizzard:
-		n = 900
+		n = blizzardN
+	case modeExtreme:
+		n = blizzardN * 10 // «Больше! Больше снега! 🤪»
 	case modeWeather:
 		n = 120
 		if w := wx.Load(); w != nil {
@@ -305,6 +308,9 @@ func (g *game) resetFlake(p *flake, top bool) {
 	p.vx, p.vy = p.dx+g.wind*L.wind, p.vt
 	p.s = L.sMin + rand.Float32()*(L.sMax-L.sMin)
 	p.ph = rand.Float32() * 6.28
+	p.psw = 0.015 + rand.Float32()*0.05 // у каждой снежинки свой ритм качания
+	p.so = rand.Float32() * 6.28        // и свой сдвиг фазы
+	p.jit = 0.02 + rand.Float32()*0.025 // сила собственного ветерка
 	p.rot, p.vr = rand.Float32()*6.28, rnd(0.03)
 	p.kind = uint8(rand.Intn(4))
 }
@@ -317,23 +323,40 @@ func (g *game) respawn(p *flake, i, active int) {
 	g.resetFlake(p, true)
 }
 
+// Сила и частота порывов по настройке: 0 — обычные (как раньше), 4 — ураганные.
+func gustScale(level int) (amp, rate float32) {
+	switch min(max(level, 0), 4) {
+	case 1:
+		return 0.55, 0.7
+	case 2:
+		return 1.3, 1.5
+	case 3:
+		return 2.2, 2.6
+	case 4:
+		return 3.6, 4.5
+	}
+	return 1, 1
+}
+
 func (g *game) updateWind(s *Settings) {
 	amp, base, rate := float32(0.5), float32(0), float32(1.0/(tps*40))
 	switch s.Intensity {
 	case modeLight:
 		amp = 0.25
-	case modeBlizzard:
+	case modeBlizzard, modeExtreme: // extreme — та же метель, но снега вдесятеро
 		amp, base, rate = 1.2, 2.2*g.windDir, 1.0/(tps*8)
 	case modeWeather:
 		if w := wx.Load(); w != nil {
 			base, amp = w.Wind*0.3, 0.3+absf(w.Wind)*0.08
 		}
 	}
+	gAmp, gRate := gustScale(s.Gusts)
+	rate *= gRate // порывы чаще
 	t := float64(g.t)
 	n := float32(math.Sin(t*0.011) + 0.6*math.Sin(t*0.037+1) + 0.3*math.Sin(t*0.093+2))
 	if g.gustDur <= 0 && rand.Float32() < rate { // порыв
 		g.gustDur, g.gustT = (3+rand.Float32()*5)*tps, 0
-		g.gust = 2 + rand.Float32()*3
+		g.gust = (2 + rand.Float32()*3) * gAmp // и сильнее
 		if base < 0 || (base == 0 && rand.Intn(2) == 0) {
 			g.gust = -g.gust
 		}
@@ -347,7 +370,13 @@ func (g *game) updateWind(s *Settings) {
 			g.gustDur = 0
 		}
 	}
-	g.wind += (base + amp*n + gv - g.wind) * 0.05
+	target := base + amp*n + gv
+	if lim := 8 + 3.2*float32(min(max(s.Gusts, 0), 4)); target > lim { // даже ураган не сдувает всё за кадр
+		target = lim
+	} else if target < -lim {
+		target = -lim
+	}
+	g.wind += (target - g.wind) * 0.05
 }
 
 func (g *game) updateFlakes(s *Settings, x0, y0, x1, y1 float32) {
@@ -363,10 +392,14 @@ func (g *game) updateFlakes(s *Settings, x0, y0, x1, y1 float32) {
 		}
 		L := &layers[p.layer]
 		oy := p.y
-		p.ph += 0.04
-		target := g.wind*L.wind + p.dx + float32(math.Sin(float64(p.ph)))*0.35*L.sway
-		p.vx += (target - p.vx) * airDrag
+		p.ph += p.psw // у каждой снежинки свой ритм качания, а не общий на всех
+		// турбулентность: чем сильнее поток, тем заметнее вихри — полёт перестаёт быть прямой
+		turb := 0.35*L.sway + absf(g.wind)*0.16*L.wind
+		sway := float32(math.Sin(float64(p.ph))+0.45*math.Sin(float64(p.ph)*2.7+float64(p.so))) * turb
+		p.vx += (g.wind*L.wind + p.dx + sway - p.vx) * airDrag
+		p.vx += rnd(p.jit * p.vt) // свой случайный ветерок: путь не идеально прямой
 		p.vy += (p.vt - p.vy) * airDrag
+		p.vy += rnd(p.jit*p.vt*0.35) + float32(math.Sin(float64(p.ph)*1.7+float64(p.so)))*0.12*L.sway
 		p.rot += p.vr
 		if p.layer > 0 { // дальний план курсор не задевает
 			g.push(&p.x, &p.y, &p.vx, &p.vy, x0, y0, x1, y1)

@@ -18,12 +18,15 @@ import (
 const tipDefault = "Snow — снегопад на рабочем столе"
 
 var (
-	quit    atomic.Bool
-	fwReq   atomic.Bool // запрос салюта из меню
-	wormReq atomic.Bool // запрос червяка из меню
-	menu    struct {
-		modes                               [4]*systray.MenuItem
-		pause, auto, sound, allMon, autorun *systray.MenuItem
+	quit         atomic.Bool
+	fwReq        atomic.Bool // запрос салюта из меню
+	characterReq atomic.Pointer[characterModel]
+	menu         struct {
+		modes                  [5]*systray.MenuItem
+		gusts                  [5]*systray.MenuItem
+		avatars                [4]*systray.MenuItem
+		pause, auto            *systray.MenuItem
+		sound, allMon, autorun *systray.MenuItem
 	}
 )
 
@@ -47,12 +50,27 @@ func onTrayReady() {
 	systray.SetTooltip(tipDefault)
 
 	mi := systray.AddMenuItem("Интенсивность", "")
-	for k, name := range []string{"Лёгкий снег", "Снегопад", "Метель", "Как за окном (погода)"} {
+	for k, md := range []struct{ name, tip string }{
+		{"Лёгкий снег", ""},
+		{"Снегопад", ""},
+		{"Метель", ""},
+		{"Как за окном (погода)", ""},
+		{"Больше! Больше снега! 🤪", "Снегопад вдесятеро сильнее «Метели»"},
+	} {
 		k := k
-		it := mi.AddSubMenuItemCheckbox(name, "", false)
+		it := mi.AddSubMenuItemCheckbox(md.name, md.tip, false)
 		menu.modes[k] = it
 		onClick(it, func() { updateSettings(func(s *Settings) { s.Intensity = k }) })
 	}
+
+	gm := systray.AddMenuItem("Порывы ветра", "Сила и частота порывов")
+	for k, name := range []string{"Обычные", "Лёгкие", "Средние", "Сильные", "Ураганные"} {
+		k := k
+		it := gm.AddSubMenuItemCheckbox(name, "", false)
+		menu.gusts[k] = it
+		onClick(it, func() { updateSettings(func(s *Settings) { s.Gusts = k }) })
+	}
+
 	menu.pause = systray.AddMenuItemCheckbox("Пауза", "", false)
 	onClick(menu.pause, func() { updateSettings(func(s *Settings) { s.Paused = !s.Paused }) })
 	menu.auto = systray.AddMenuItemCheckbox("Пауза в играх и презентациях", "", false)
@@ -68,7 +86,16 @@ func onTrayReady() {
 
 	systray.AddSeparator()
 	onClick(systray.AddMenuItem("Салют!", "Новогодний фейерверк"), func() { fwReq.Store(true) })
-	onClick(systray.AddMenuItem("Червяк", "Стрелки, Enter, Backspace, 1–3, пробел; Esc — выход"), func() { wormReq.Store(true) })
+	avatars := systray.AddMenuItem("Аватар", "Выбрать персонажа")
+	for k, entry := range characterCatalog {
+		k, id := k, entry.ID
+		it := avatars.AddSubMenuItemCheckbox(entry.Label, "", false)
+		menu.avatars[k] = it
+		onClick(it, func() {
+			updateSettings(func(s *Settings) { s.Avatar = id }) // выбор переживает перезапуск
+			characterReq.Store(avatarByName(id))
+		})
+	}
 	onClick(systray.AddMenuItem("Город для погоды…", "Открыть настройки в редакторе"), func() {
 		saveSettings(cfg.Load())
 		openInEditor(cfgPath())
@@ -106,11 +133,17 @@ func syncMenu() {
 	for k, it := range menu.modes {
 		setCheck(it, s.Intensity == k)
 	}
+	for k, it := range menu.gusts {
+		setCheck(it, s.Gusts == k)
+	}
 	setCheck(menu.pause, s.Paused)
 	setCheck(menu.auto, s.AutoPause)
 	setCheck(menu.sound, s.Sound)
 	setCheck(menu.allMon, s.AllMon)
 	setCheck(menu.autorun, autostartEnabled())
+	for k, c := range characterCatalog {
+		setCheck(menu.avatars[k], s.Avatar == c.ID)
+	}
 }
 
 // Снежинка 32×32 в PNG.

@@ -309,7 +309,7 @@ func focusOverlay(on bool) {
 	if !xconn() || ourWin == 0 {
 		return
 	}
-	setInputPassthrough(!on)
+	setInputPassthrough(true)
 	if on {
 		ev := xproto.ClientMessageEvent{Format: 32, Window: ourWin, Type: atom("_NET_ACTIVE_WINDOW"),
 			Data: xproto.ClientMessageDataUnionData32New([]uint32{2, 0, 0, 0, 0})} // 2 — запрос от «пейджера»

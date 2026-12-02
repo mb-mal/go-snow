@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	maxFlakes = 900
-	col       = 4  // ширина колонки сугроба, px
-	maxSnow   = 16 // макс. высота сугроба на окне
-	bigSnow   = 28 // на панели задач и внизу экрана
-	maxIce    = 30 // макс. длина сосульки
+	maxFlakes = 9000 // «Метель» = 900, extreme-режим — ×10
+	blizzardN = 900  // сколько снежинок в «Метели»
+	col       = 4    // ширина колонки сугроба, px
+	maxSnow   = 16   // макс. высота сугроба на окне
+	bigSnow   = 28   // на панели задач и внизу экрана
+	maxIce    = 30   // макс. длина сосульки
 	maxBits   = 6000
 	tps       = 30
 	scanEach  = 3 // пересканировать окна каждые N тиков (~10 раз/с)
@@ -84,8 +85,11 @@ type game struct {
 
 	cx, cy, vcx, vcy, px0, py0, curIdle, frost float32
 
-	wm                *worm // пасхалка: червяк
+	selectedAvatar    *characterModel // last character chosen in this session
+	wm                *worm           // Klavdia or the original worm
 	missiles          []missile
+	blasts            []blast
+	rocketSmoke       []rocketSmoke
 	playing, prevDown bool
 	cat               *cat
 
@@ -150,6 +154,7 @@ func (g *game) Update() error {
 	g.updateLedges()
 	g.updateSnowmen(x0, y0, x1, y1)
 	g.updateWorm()
+	g.updateCombatEffects()
 	g.updateCat()
 	g.updateFireworks(fw)
 	g.updateBits(x0, y0, x1, y1)

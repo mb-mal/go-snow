@@ -16,11 +16,14 @@ const (
 	modeSnow
 	modeBlizzard
 	modeWeather
+	modeExtreme // «Больше! Больше снега! 🤪» — ×10 от «Метели»
 )
 
 type Settings struct {
-	Intensity int    `json:"intensity"` // 0 лёгкий, 1 снегопад, 2 метель, 3 как за окном
+	Intensity int    `json:"intensity"` // 0 лёгкий, 1 снегопад, 2 метель, 3 как за окном, 4 больше снега (×10 от метели)
 	City      string `json:"city"`      // город для режима «как за окном»
+	Avatar    string `json:"avatar"`    // персонаж: classic, klavdia, vestnitsa, kitya
+	Gusts     int    `json:"gusts"`     // порывы ветра: 0 обычные, 1 лёгкие, 2 средние, 3 сильные, 4 ураганные
 	Paused    bool   `json:"paused"`
 	AutoPause bool   `json:"autoPause"` // пауза в играх, видео на весь экран, презентациях
 	Sound     bool   `json:"sound"`
@@ -38,9 +41,12 @@ func cfgPath() string {
 }
 
 func loadSettings() {
-	s := &Settings{Intensity: modeSnow, City: "Москва", AutoPause: true, AllMon: true}
+	s := &Settings{Intensity: modeSnow, City: "Москва", Avatar: "klavdia", AutoPause: true, AllMon: true}
 	if b, err := os.ReadFile(cfgPath()); err == nil {
 		json.Unmarshal(b, s)
+	}
+	if avatarByName(s.Avatar) == nil { // опечатка или пустое поле — обратно на Клавдию
+		s.Avatar = "klavdia"
 	}
 	cfg.Store(s)
 }
