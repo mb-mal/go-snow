@@ -3,11 +3,14 @@
 //
 // Файлы: main.go — цикл и запуск; snow.go — физика и мир; render.go — отрисовка;
 // platform*.go — системное; tray.go — меню; settings.go — настройки; weather.go — погода;
-// sound.go — звуки; worm.go — червяк; cat.go — кот.
+// sound.go — звуки; worm.go — червяк; cat.go — кот; log.go — журнал и watchdog.
 package main
 
 import (
 	"math/rand"
+	"os"
+	"os/exec"
+	"sync/atomic"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -54,6 +57,11 @@ func layerOf(i int) uint8 {
 	return 2
 }
 
+// Сердцебиение игрового цикла: время последнего Update.
+// Живой цикл тикает всегда — даже в паузе (TPS 5), поэтому остановка
+// heartbeat на минуты означает мёртвый рендер, а не паузу.
+var heartbeat atomic.Int64
+
 type game struct {
 	w, h, scale float32
 	ox, oy      float32 // физические координаты левого верхнего угла нашего окна
@@ -96,10 +104,12 @@ func (g *game) Update() error {
 	if quit.Load() {
 		return ebiten.Termination
 	}
-	s := cfg.Load()
 	now := time.Now()
+	heartbeat.Store(now.UnixNano())
+	s := cfg.Load()
 	if g.tick++; g.tick == 1 {
 		platformFirstUpdate()
+		logLine("start")
 	}
 
 	if fwReq.Swap(false) {
@@ -158,9 +168,48 @@ func (g *game) Update() error {
 
 func (g *game) Layout(ow, oh int) (int, int) { return ow, oh }
 
+// Watchdog: на Windows/GL рендер может навсегда залипнуть в DwmFlush
+// (синхронизация с DWM внутри Ebiten при пробуждении дисплея) — тогда Update
+// не вызывается, но процесс жив и трей отвечает. Никто, кроме самого
+// процесса, этого не заметит, поэтому перезапускаемся самостоятельно.
+func watchdog() {
+	const stale = 30 * time.Second
+	heartbeat.Store(time.Now().UnixNano()) // пока драйвер и окно стартуют, не считаем это зависанием
+	wasStale := false
+	for range time.Tick(10 * time.Second) {
+		age := time.Since(time.Unix(0, heartbeat.Load()))
+		if age < stale {
+			wasStale = false
+			continue
+		}
+		if !wasStale { // вторая проверка подряд: после сна/паузы цикл успеет ожить
+			wasStale = true
+			continue
+		}
+		if recentRestarts(15*time.Minute) >= 5 { // сломано непоправимо — не молотим рестарты
+			logLine("frame stall " + age.Round(time.Second).String() + " — too many restarts, giving up")
+			os.Exit(1)
+		}
+		logLine("frame stall " + age.Round(time.Second).String() + " — restarting")
+		restart()
+	}
+}
+
+// restart запускает новый экземпляр и завершает зависший.
+func restart() {
+	if exe, err := os.Executable(); err == nil {
+		if err := exec.Command(exe).Start(); err != nil {
+			logLine("restart failed: " + err.Error())
+		}
+	}
+	os.Exit(1)
+}
+
 func main() {
+	defer logPanic()
 	loadSettings()
 	platformCheck()
+	go watchdog()
 	m := ebiten.Monitor()
 	w, h := m.Size()
 	scale := float32(m.DeviceScaleFactor()) // системные координаты → логические
