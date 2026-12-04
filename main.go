@@ -199,6 +199,9 @@ func watchdog() {
 	frameStamp.Store(time.Now().UnixNano())
 	lastWall := time.Now()
 	lastFrameCheck := time.Now()
+	staleSince := time.Now()
+	var lastHash uint64
+	staleKicks := 0
 	wasStale := false
 	for range time.Tick(10 * time.Second) {
 		wall := time.Now()
@@ -230,15 +233,47 @@ func watchdog() {
 			continue
 		}
 
-		if wall.Sub(lastFrameCheck) >= framePeriod {
-			lastFrameCheck = wall
-			if f := time.Since(time.Unix(0, frameStamp.Load())); f >= noFrame {
-				logLine("no frames for " + f.Round(time.Second).String() +
-					" while Update runs — recreating overlay")
-				logStacks()
-				kickOverlay()
-				frameStamp.Store(time.Now().UnixNano())
+		if wall.Sub(lastFrameCheck) < framePeriod {
+			continue
+		}
+		lastFrameCheck = wall
+
+		// «Draw идёт, а экран не меняется» — самая частая форма зависания: окно
+		// держит последнюю картинку, композитор при этом жив. Смотрим пиксели
+		// самого окна, а не счётчик Draw: он тикает и в этом состоянии.
+		if h := windowHash(); h != 0 {
+			if !overlayShown.Load() { // окно спрятано паузой — сравнивать нечего
+				staleSince = wall
+				lastHash = h
+				continue
 			}
+			if h != lastHash {
+				lastHash = h
+				staleSince = wall
+				staleKicks = 0
+				continue
+			}
+			if wall.Sub(staleSince) < noFrame {
+				continue
+			}
+			staleKicks++
+			logLine("screen unchanged for " + wall.Sub(staleSince).Round(time.Second).String() +
+				fmt.Sprintf(" while Draw runs (ticks=%d frames=%d, kick %d) — recreating overlay",
+					ticks.Load(), frames.Load(), staleKicks))
+			logStacks()
+			kickOverlay()
+			staleSince = wall
+			if staleKicks >= 3 {
+				logLine("screen still frozen after overlay re-creation — restarting")
+				restart()
+			}
+			continue
+		}
+
+		// Платформа без снимка окна: остаётся проверка по счётчику Draw.
+		if f := time.Since(time.Unix(0, frameStamp.Load())); f >= noFrame {
+			logLine("no frames for " + f.Round(time.Second).String() + " while Update runs")
+			logStacks()
 		}
 	}
 }

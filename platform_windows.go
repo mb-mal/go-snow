@@ -49,6 +49,16 @@ var (
 	pGetTickCount      = kernel32.NewProc("GetTickCount")
 	pGetSystemTimes    = kernel32.NewProc("GetSystemTimes")
 	pDwmGetAttribute   = dwmapi.NewProc("DwmGetWindowAttribute")
+	gdi32              = syscall.NewLazyDLL("gdi32.dll")
+	pGetDC             = user32.NewProc("GetDC")
+	pReleaseDC         = user32.NewProc("ReleaseDC")
+	pPrintWindow       = user32.NewProc("PrintWindow")
+	pCreateCompatDC    = gdi32.NewProc("CreateCompatibleDC")
+	pCreateCompatBmp   = gdi32.NewProc("CreateCompatibleBitmap")
+	pSelectObject      = gdi32.NewProc("SelectObject")
+	pGetPixel          = gdi32.NewProc("GetPixel")
+	pDeleteDC          = gdi32.NewProc("DeleteDC")
+	pDeleteObject      = gdi32.NewProc("DeleteObject")
 	pShellExecute      = shell32.NewProc("ShellExecuteW")
 	pQueryUNS          = shell32.NewProc("SHQueryUserNotificationState")
 )
@@ -213,6 +223,70 @@ func winDo(f func()) {
 	case winCh <- f:
 	default:
 	}
+}
+
+// winDoSync выполняет f на оконном потоке и ждёт результата не дольше timeout:
+// watchdog не должен залипнуть, если сам оконный поток встал.
+func winDoSync(f func(), timeout time.Duration) bool {
+	done := make(chan struct{})
+	select {
+	case winCh <- func() {
+		defer close(done)
+		f()
+	}:
+	default:
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// windowHash — отпечаток того, что реально лежит в нашем окне (PrintWindow 96x96).
+// Нужен, чтобы отличить «цикл рисует» от «кадры доходят до экрана»: Draw может
+// идти, а окно при этом держать старую картинку.
+func windowHash() uint64 {
+	if myHWND == 0 {
+		return 0
+	}
+	var hash uint64
+	ok := winDoSync(func() {
+		h := myHWND
+		screen, _, _ := pGetDC.Call(0)
+		if screen == 0 {
+			return
+		}
+		defer pReleaseDC.Call(0, screen)
+		mem, _, _ := pCreateCompatDC.Call(screen)
+		if mem == 0 {
+			return
+		}
+		defer pDeleteDC.Call(mem)
+		bmp, _, _ := pCreateCompatBmp.Call(screen, 96, 96)
+		if bmp == 0 {
+			return
+		}
+		defer pDeleteObject.Call(bmp)
+		pSelectObject.Call(mem, bmp)
+		if r, _, _ := pPrintWindow.Call(h, mem, 2); r == 0 { // PW_RENDERFULLCONTENT
+			return
+		}
+		const fnvOffset, fnvPrime = 14695981039346656037, 1099511628211
+		hash = fnvOffset
+		for y := 0; y < 96; y += 4 {
+			for x := 0; x < 96; x += 4 {
+				px, _, _ := pGetPixel.Call(mem, uintptr(x), uintptr(y))
+				hash = (hash ^ uint64(px)) * fnvPrime
+			}
+		}
+	}, 2*time.Second)
+	if !ok {
+		return 0
+	}
+	return hash
 }
 
 func setupOverlay(r rect, first, ok bool) {
