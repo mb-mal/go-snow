@@ -249,6 +249,19 @@ func showOverlay(on bool) {
 	winDo(func() { pShowWindow.Call(h, cmd) })
 }
 
+// kickOverlay пересоздаёт окно поверх DWM: если композитор перестал забирать
+// кадры, скрытие и показ возвращают поверхность в оборот. Только для видимого
+// окна — иначе «лечение» показало бы снег поверх полноэкранного видео.
+func kickOverlay() {
+	if !overlayShown.Load() || myHWND == 0 {
+		return
+	}
+	h := myHWND
+	winDo(func() { pShowWindow.Call(h, 0) }) // SW_HIDE
+	time.Sleep(150 * time.Millisecond)
+	winDo(func() { pShowWindow.Call(h, 4) }) // SW_SHOWNOACTIVATE
+}
+
 // Игровой режим: окно может стать активным и получать клавиатуру.
 func focusOverlay(on bool) {
 	h := myHWND

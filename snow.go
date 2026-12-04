@@ -180,6 +180,7 @@ func (g *game) place() {
 }
 
 func (g *game) setShown(on bool) {
+	overlayShown.Store(on) // watchdog читает флаг, даже когда окно ещё не перехвачено
 	if g.shown == on || !g.tbHidden {
 		return
 	}

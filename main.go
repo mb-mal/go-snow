@@ -7,6 +7,7 @@
 package main
 
 import (
+	"fmt"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -62,6 +63,16 @@ func layerOf(i int) uint8 {
 // heartbeat на минуты означает мёртвый рендер, а не паузу.
 var heartbeat atomic.Int64
 
+// Диагностика кадров: ticks растут в Update, frames — в Draw, frameStamp —
+// время последнего нарисованного кадра. Update может продолжаться, пока
+// кадры не доходят до экрана, поэтому счётчики ведём раздельно.
+var (
+	ticks        atomic.Int64
+	frames       atomic.Int64
+	frameStamp   atomic.Int64
+	overlayShown atomic.Bool
+)
+
 type game struct {
 	w, h, scale float32
 	ox, oy      float32 // физические координаты левого верхнего угла нашего окна
@@ -106,10 +117,11 @@ func (g *game) Update() error {
 	}
 	now := time.Now()
 	heartbeat.Store(now.UnixNano())
+	ticks.Add(1)
 	s := cfg.Load()
 	if g.tick++; g.tick == 1 {
 		platformFirstUpdate()
-		logLine("start")
+		logLine("start (diag build)")
 	}
 
 	if fwReq.Swap(false) {
@@ -172,27 +184,97 @@ func (g *game) Layout(ow, oh int) (int, int) { return ow, oh }
 // (синхронизация с DWM внутри Ebiten при пробуждении дисплея) — тогда Update
 // не вызывается, но процесс жив и трей отвечает. Никто, кроме самого
 // процесса, этого не заметит, поэтому перезапускаемся самостоятельно.
+//
+// Отдельно ловим случай «Update идёт, а кадры не рисуются»: heartbeat свежий,
+// frames стоят. Это не лечится рестартом цикла, поэтому сначала пересоздаём
+// окно, а стек сохраняем — иначе рестарт уничтожает улики.
 func watchdog() {
-	const stale = 30 * time.Second
+	const (
+		stale       = 30 * time.Second // нет Update дольше — считаем зависанием
+		tickGap     = 25 * time.Second // пропуск тика больше этого = сон/заморозка
+		noFrame     = 45 * time.Second // нет кадров дольше — пересоздаём окно
+		framePeriod = 30 * time.Second // как часто проверять кадры
+	)
 	heartbeat.Store(time.Now().UnixNano()) // пока драйвер и окно стартуют, не считаем это зависанием
+	frameStamp.Store(time.Now().UnixNano())
+	lastWall := time.Now()
+	lastFrameCheck := time.Now()
 	wasStale := false
 	for range time.Tick(10 * time.Second) {
+		wall := time.Now()
+		if gap := wall.Sub(lastWall); gap > tickGap {
+			// Системный сон или заморозка процесса: окно не виновато, а heartbeat
+			// за это время «состарился» на часы — иначе получаем ложный рестарт.
+			logLine("resume after gap " + gap.Round(time.Second).String() + " — skipping stall check")
+			heartbeat.Store(wall.UnixNano())
+			frameStamp.Store(wall.UnixNano())
+			wasStale = false
+			lastWall = wall
+			continue
+		}
+		lastWall = wall
+
 		age := time.Since(time.Unix(0, heartbeat.Load()))
 		if age < stale {
 			wasStale = false
-			continue
-		}
-		if !wasStale { // вторая проверка подряд: после сна/паузы цикл успеет ожить
+		} else if wasStale {
+			if recentRestarts(15*time.Minute) >= 5 { // сломано непоправимо — не молотим рестарты
+				logLine("frame stall " + age.Round(time.Second).String() + " — too many restarts, giving up")
+				os.Exit(1)
+			}
+			logLine("frame stall " + age.Round(time.Second).String() + " — restarting")
+			logStacks()
+			restart()
+		} else {
 			wasStale = true
 			continue
 		}
-		if recentRestarts(15*time.Minute) >= 5 { // сломано непоправимо — не молотим рестарты
-			logLine("frame stall " + age.Round(time.Second).String() + " — too many restarts, giving up")
-			os.Exit(1)
+
+		if wall.Sub(lastFrameCheck) >= framePeriod {
+			lastFrameCheck = wall
+			if f := time.Since(time.Unix(0, frameStamp.Load())); f >= noFrame {
+				logLine("no frames for " + f.Round(time.Second).String() +
+					" while Update runs — recreating overlay")
+				logStacks()
+				kickOverlay()
+				frameStamp.Store(time.Now().UnixNano())
+			}
 		}
-		logLine("frame stall " + age.Round(time.Second).String() + " — restarting")
-		restart()
 	}
+}
+
+// hbLogger пишет heartbeat раз в 30 с: по нему видно, живёт ли Update и растут
+// ли кадры Draw между запусками. Без этого «завис» приходится угадывать снаружи.
+func hbLogger() {
+	for range time.Tick(30 * time.Second) {
+		logLine(fmt.Sprintf("hb ticks=%d frames=%d fps=%.1f tps=%.1f target=%d shown=%t",
+			ticks.Load(), frames.Load(), ebiten.ActualFPS(), ebiten.ActualTPS(), ebiten.TPS(), overlayShown.Load()))
+	}
+}
+
+// screenProbe читает размер монитора до запуска цикла. Ebiten в редких случаях
+// отдаёт внутри nil и паникует в Monitor.Size, поэтому пробу закрываем recover:
+// лучше стартовать с безопасным размером, чем упасть до первого кадра.
+func screenProbe() (int, int, float32) {
+	w, h, scale := 1280, 720, float32(1)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logLine(fmt.Sprintf("monitor probe panic: %v", r))
+			}
+		}()
+		m := ebiten.Monitor()
+		w, h = m.Size()
+		scale = float32(m.DeviceScaleFactor())
+	}()
+	if w <= 0 || h <= 0 {
+		logLine(fmt.Sprintf("monitor probe returned %dx%d — using fallback", w, h))
+		w, h = 1280, 720
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	return w, h, scale
 }
 
 // restart запускает новый экземпляр и завершает зависший.
@@ -210,9 +292,8 @@ func main() {
 	loadSettings()
 	platformCheck()
 	go watchdog()
-	m := ebiten.Monitor()
-	w, h := m.Size()
-	scale := float32(m.DeviceScaleFactor()) // системные координаты → логические
+	go hbLogger()
+	w, h, scale := screenProbe() // системные координаты → логические
 	if nativeLogical {
 		scale = 1
 	}

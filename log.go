@@ -1,12 +1,13 @@
 package main
 
-// Журнал: %APPDATA%\Snow\snow.log — запуски, паники и рестарты watchdog'а.
+// Журнал: %APPDATA%\Snow\snow.log — запуски, паники, heartbeat и рестарты watchdog'а.
 // При автозапуске из реестра stderr не виден, поэтому всё важное пишем в файл.
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -23,15 +24,38 @@ func logPath() string {
 	return filepath.Join(d, "Snow", "snow.log")
 }
 
-func logLine(msg string) {
-	logMu.Lock()
-	defer logMu.Unlock()
-	f, err := os.OpenFile(logPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+// appendTo дописывает строку в файл. Ошибки глотаем: журнал не должен
+// останавливать игру, а вызывающий код не обязан их обрабатывать.
+func appendTo(path, msg string) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return
 	}
 	defer f.Close()
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), msg)
+}
+
+// logLine пишет в журнал, не блокируясь: если запись уже занята (например,
+// файловая система залипла и держит мьютекс), сообщение watchdog'а уходит в
+// отдельный файл snow.stuck.log, вместо того чтобы навсегда заклинить его.
+func logLine(msg string) {
+	if logMu.TryLock() {
+		defer logMu.Unlock()
+		appendTo(logPath(), msg)
+		return
+	}
+	appendTo(strings.TrimSuffix(logPath(), ".log")+".stuck.log", msg)
+}
+
+// logStacks сохраняет стеки всех горутин: без них рестарт уничтожает улики
+// того, где именно залип кадровый цикл (DwmFlush, SwapBuffers, ожидание DWM).
+func logStacks() {
+	buf := make([]byte, 1<<18)
+	n := runtime.Stack(buf, true)
+	logLine("=== goroutine stacks ===\n" + string(buf[:n]))
 }
 
 // Паники — в журнал: иначе при автозапуске они исчезают вместе со stderr.

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -220,6 +221,8 @@ func (g *game) Draw(s *ebiten.Image) {
 	if g.paused {
 		return
 	}
+	frames.Add(1)
+	frameStamp.Store(time.Now().UnixNano())
 	b := &g.b
 	b.dst = s
 	b.op.Blend = ebiten.BlendSourceOver
